@@ -15,6 +15,7 @@ Rails.application.routes.draw do
   get "sitemap_collections.xml" => "sitemap#sitemap_collections",  defaults: { format: :xml }
   get "sitemap_categories.xml"    => "sitemap#sitemap_categories",    defaults: { format: :xml }
   get "sitemap_best_prices.xml"   => "sitemap#sitemap_best_prices",   defaults: { format: :xml }
+  get "sitemap_landing.xml"       => "sitemap#sitemap_landing",       defaults: { format: :xml }
   get "r/:code" => "referrals#redirect", as: :referral_redirect
   get "feed.xml"              => "feed#index"
   get "stores/:name/feed.xml" => "feed#store", as: :store_feed, constraints: { name: /[^\/]+/ }

@@ -10,7 +10,11 @@ module Api
         stores_count = active.distinct.count(:store)
         avg_discount = active.where('discount > 0').average(:discount)&.to_f&.round(1) || 0.0
         new_today    = active.where('products.created_at >= ?', 24.hours.ago).count
-        hot_count    = active.where('deal_score >= ?', 80).count
+        # deal_score (column) is written by RecalculateDealScoresJob and rarely reaches 80,
+        # so the old threshold always returned 0. Use the signals the cards already show.
+        hot_count    = active.where(going_fast: true).count
+        flash_count  = active.where(flash_deal: true).where('flash_expires_at > ?', Time.current).count
+        biggest_drops_count = active.where('discount >= ?', 50).count
 
         clicks_today = ClickTracking.where('clicked_at >= ?', Time.current.beginning_of_day).count rescue 0
 
@@ -31,6 +35,8 @@ module Api
           avg_discount:     avg_discount,
           new_today:        new_today,
           hot_count:        hot_count,
+          flash_count:      flash_count,
+          biggest_drops_count: biggest_drops_count,
           best_discount:    best_discount,
           newest_store:     newest_store,
           total_brands:     total_brands,
