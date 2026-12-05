@@ -18,7 +18,7 @@ class SitemapController < ApplicationController
   STATIC_PAGES = %w[
     / /deals/new /best-drops /deals/popular /deals/expiring /deals/this-week
     /stores /brands /collections /deals-under /coupons /gift-guide
-    /sales-calendar /black-friday /about /subscribe /privacy-policy
+    /sales-calendar /boxing-day /black-friday /about /subscribe /privacy-policy
   ].freeze
 
   before_action { response.set_header('Cache-Control', 'public, max-age=3600') }
