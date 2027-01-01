@@ -41,6 +41,7 @@ RSpec.describe 'Trusted proxies' do
     expect(robots).to match(/^User-agent: GPTBot$/)
     expect(robots).to match(/^User-agent: Reflectionbot$/)
     expect(robots).to match(/^User-agent: ElevenlabsCrawler$/)
+    expect(robots).to match(/^User-agent: ExaSearchBot$/)
     expect(robots).not_to match(/^User-agent: Googlebot$/)
 
     everyone = robots.split(/^User-agent: \*$/).last
