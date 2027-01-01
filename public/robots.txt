@@ -23,6 +23,7 @@ User-agent: ImagesiftBot
 User-agent: Timpibot
 User-agent: PetalBot
 User-agent: ElevenlabsCrawler
+User-agent: ExaSearchBot
 Disallow: /
 
 # SEO and market research crawlers

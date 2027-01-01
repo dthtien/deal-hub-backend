@@ -109,6 +109,73 @@ RSpec.describe 'Rate limiting', type: :request do
     end
   end
 
+  describe 'crawlers banned in robots.txt' do
+    let(:exa) { 'Mozilla/5.0 (compatible; ExaSearchBot/1.0; +https://crawler.exa.ai/)' }
+
+    def fetch(path, agent, ip = '198.15.137.10')
+      get path, headers: { 'REMOTE_ADDR' => ip, 'HTTP_USER_AGENT' => agent }
+      response.status
+    end
+
+    it 'are refused, but may still read robots.txt' do
+      expect(fetch('/api/v1/exchange_rates', exa)).to eq(403)
+      expect(fetch('/api/v1/exchange_rates', 'Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)')).to eq(403)
+      expect(fetch('/robots.txt', exa)).to eq(200)
+    end
+
+    it 'takes the names from the groups that disallow everything' do
+      expect(Rack::Attack::BLOCKED_AGENT_NAMES).to include('ExaSearchBot', 'GPTBot', 'AhrefsBot')
+      expect(Rack::Attack::BLOCKED_AGENT_NAMES).not_to include('*')
+      expect(Rack::Attack.blocked_agent?('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)')).to be false
+      expect(Rack::Attack.blocked_agent?('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36')).to be false
+    end
+  end
+
+  describe 'self-named crawlers' do
+    def crawl(agent, ip)
+      get '/api/v1/exchange_rates', headers: { 'REMOTE_ADDR' => ip, 'HTTP_USER_AGENT' => agent }
+      response.status
+    end
+
+    it 'share 120 a minute per crawler name, whatever address they use' do
+      agent = 'Mozilla/5.0 (compatible; SwarmBot/2.0; +https://swarm.example/bot)'
+      statuses = (1..121).map { |i| crawl(agent, "198.51.#{i / 200}.#{(i % 200) + 1}") }
+
+      expect(statuses.first(120)).to all(satisfy { |s| s != 429 })
+      expect(statuses.last).to eq(429)
+      # a new version of the same crawler is the same crawler
+      expect(crawl('Mozilla/5.0 (compatible; SwarmBot/3.0; +https://swarm.example/bot)', '192.0.2.1')).to eq(429)
+      # another crawler has its own allowance
+      expect(crawl('OtherCrawler/1.0 (+https://other.example)', '192.0.2.2')).not_to eq(429)
+    end
+
+    it 'leaves search engines, browsers and phones alone' do
+      expect(Rack::Attack.crawler_name('Mozilla/5.0 (compatible; ExaSearchBot/1.0; +https://crawler.exa.ai/)')).to eq('exasearchbot')
+      expect(Rack::Attack.crawler_name('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)')).to be_nil
+      expect(Rack::Attack.crawler_name('Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)')).to be_nil
+      expect(Rack::Attack.crawler_name('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)')).to be_nil
+      expect(Rack::Attack.crawler_name('Mozilla/5.0 (Linux; Android 10; CUBOT X30) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36')).to be_nil
+      expect(Rack::Attack.crawler_name('Vercel Edge Functions')).to be_nil
+      expect(Rack::Attack.crawler_name(nil)).to be_nil
+    end
+  end
+
+  describe 'neighbouring addresses' do
+    it 'share 600 a minute per /24 network' do
+      statuses = (0..600).map { |i| hit("198.18.7.#{(i % 250) + 1}") }
+
+      expect(statuses.first(600)).to all(satisfy { |s| s != 429 })
+      expect(statuses.last).to eq(429)
+      expect(hit('198.18.8.1')).not_to eq(429) # the next network is counted separately
+    end
+
+    it 'groups IPv4 by /24 and IPv6 by /48' do
+      expect(Rack::Attack.network_of('198.15.137.201')).to eq('198.15.137.0/24')
+      expect(Rack::Attack.network_of('2001:db8:1234:5678::1')).to eq('2001:db8:1234::/48')
+      expect(Rack::Attack.network_of('not an address')).to be_nil
+    end
+  end
+
   it 'limits a single ordinary address to 300 requests a minute' do
     statuses = (1..301).map { hit('203.0.113.9') }
 

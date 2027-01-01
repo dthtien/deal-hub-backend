@@ -66,6 +66,78 @@ class Rack::Attack
     req.ip if req.path.start_with?('/api/') && trusted_crawler?(req.ip)
   end
 
+  # Crawlers that public/robots.txt bans from the whole site (the groups ending
+  # in "Disallow: /") are refused outright, so one that ignores robots.txt gets
+  # nothing. robots.txt itself and the health check stay open to them.
+  # BLOCKED_USER_AGENTS adds more names (comma separated, matched anywhere in
+  # the User-Agent, case ignored).
+  def self.banned_robots_agents(text)
+    text.split(/\n\s*\n/).flat_map do |group|
+      lines = group.lines.map(&:strip)
+      next [] unless lines.include?('Disallow: /')
+
+      lines.filter_map { |line| line[/\AUser-agent:\s*(.+)\z/i, 1]&.strip }.reject { |name| name == '*' }
+    end
+  end
+
+  BLOCKED_AGENT_NAMES = (
+    banned_robots_agents(Rails.public_path.join('robots.txt').read) +
+    ENV.fetch('BLOCKED_USER_AGENTS', '').split(',').map(&:strip).reject(&:empty?)
+  ).uniq.freeze
+  BLOCKED_AGENTS = Regexp.union(BLOCKED_AGENT_NAMES.map { |name| /#{Regexp.escape(name)}/i }).freeze
+
+  def self.blocked_agent?(user_agent)
+    BLOCKED_AGENT_NAMES.any? && BLOCKED_AGENTS.match?(user_agent.to_s)
+  end
+
+  blocklist('banned-crawlers') do |req|
+    !%w[/robots.txt /up].include?(req.path) && blocked_agent?(req.user_agent)
+  end
+
+  # Crawlers that name themselves ("...Bot", "...crawler", "...spider") but are
+  # not a search engine share one allowance per name, however many addresses
+  # they use. ExaSearchBot sent 333,000 requests in one day (Jan 1, 2027) from
+  # 256 addresses, about one a minute each, so no per-address limit saw it.
+  # CRAWLER_LIMIT_PER_MINUTE overrides the allowance.
+  CRAWLER_AGENT = /bot|crawl|spider|scrap|fetcher/i
+  SEARCH_ENGINE_AGENT = /googlebot|google-inspectiontool|storebot-google|adsbot-google|mediapartners-google|
+                         bingbot|adidxbot|msnbot|applebot|duckduckbot|duckassistbot|yandex|baiduspider|slurp|
+                         facebookexternalhit|twitterbot|linkedinbot|discordbot|telegrambot|whatsapp|slackbot/xi
+  CRAWLER_LIMIT_PER_MINUTE = Integer(ENV.fetch('CRAWLER_LIMIT_PER_MINUTE', 120))
+
+  # The key: the crawler's name, e.g. "ExaSearchBot" from "Mozilla/5.0 (compatible;
+  # ExaSearchBot/1.0; +https://crawler.exa.ai/)", so version changes count together.
+  def self.crawler_name(user_agent)
+    agent = user_agent.to_s
+    return nil unless CRAWLER_AGENT.match?(agent) && !SEARCH_ENGINE_AGENT.match?(agent)
+    # A crawler links to its info page, or is not pretending to be a browser at
+    # all. This keeps out phones whose model name contains "bot" (CUBOT).
+    return nil unless agent.include?('http') || !agent.start_with?('Mozilla/')
+
+    agent[/[\w.-]*(?:bot|crawl\w*|spider|scrap\w*|fetcher)[\w.-]*/i]&.downcase || agent.first(100).downcase
+  end
+
+  throttle('api/crawler-name', limit: CRAWLER_LIMIT_PER_MINUTE, period: 1.minute) do |req|
+    crawler_name(req.user_agent) if req.path.start_with?('/api/')
+  end
+
+  # Every network (/24 for IPv4, /48 for IPv6) shares one allowance, so a swarm
+  # spread over many neighbouring addresses is capped even when it hides its
+  # name. High enough for an office, a campus or a mobile carrier's shared
+  # addresses. Google's crawlers are exempt. NETWORK_LIMIT_PER_MINUTE overrides it.
+  NETWORK_LIMIT_PER_MINUTE = Integer(ENV.fetch('NETWORK_LIMIT_PER_MINUTE', 600))
+
+  def self.network_of(ip)
+    address = IPAddr.new(ip.to_s)
+    address.ipv4? ? "#{address.mask(24)}/24" : "#{address.mask(48)}/48"
+  rescue IPAddr::Error
+    nil
+  end
+
+  throttle('api/network', limit: NETWORK_LIMIT_PER_MINUTE, period: 1.minute) do |req|
+    network_of(req.ip) if req.path.start_with?('/api/') && !trusted_crawler?(req.ip)
+  end
+
   # General API throttle per address. The website makes many API calls per page
   # (one page of deals is well over 100), and a household shares one address,
   # so this has to allow a few page loads a minute. API_RATE_LIMIT_PER_MINUTE
@@ -114,5 +186,9 @@ class Rack::Attack
   # Custom response for throttled requests
   self.throttled_responder = lambda do |_env|
     [429, { 'Content-Type' => 'application/json' }, ['{"error":"Rate limit exceeded"}']]
+  end
+
+  self.blocklisted_responder = lambda do |_env|
+    [403, { 'Content-Type' => 'application/json' }, ['{"error":"Crawling is not allowed, see /robots.txt"}']]
   end
 end
